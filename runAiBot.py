@@ -233,11 +233,12 @@ def get_job_main_details(job: WebElement, blacklisted_companies: set, rejected_j
         quick_skip_count += 1
         return (job_id, "", "", "", "", True)
     # LinkedIn draws only the first ~7 cards of a page; the others are empty placeholders until they are scrolled into view
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", job)
+    if isinstance(job, WebElement): driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", job)
     new_layout = is_new_layout_card(job)
     if new_layout:   # 2026 cards: title, (title again without "(Verified job)"), company, place, ... as lines of text
-        try: WebDriverWait(driver, 4, poll_frequency=0.2).until(lambda _: (job.text or "").strip())
-        except TimeoutException: pass
+        if isinstance(job, WebElement):
+            try: WebDriverWait(driver, 4, poll_frequency=0.2).until(lambda _: (job.text or "").strip())
+            except TimeoutException: pass
         lines = [line.strip() for line in (job.text or "").split("\n") if line.strip() and line.strip() not in ("·", "•")]
         title = re.sub(r'\s*\(Verified job\)\s*$', '', lines[0]) if lines else ""
         rest = lines[1:]
@@ -814,11 +815,28 @@ def wait_for_real_url(timeout: float = 10) -> str:
 
 
 
+def company_link_from(href: str) -> str | None:
+    '''The company's address in an Apply link: LinkedIn wraps it (linkedin.com/safety/go/?url=..., /redir/redirect?url=...). None for LinkedIn's own pages.'''
+    if not href or not href.startswith("http"): return None
+    parsed = urlparse(href)
+    if "linkedin.com" not in parsed.netloc.lower(): return href
+    if "/safety/go" in parsed.path or "/redir/" in parsed.path:
+        target = (parse_qs(parsed.query).get("url") or [""])[0]
+        if target.startswith("http") and "linkedin.com" not in urlparse(target).netloc.lower(): return target
+    return None
+
+
 def open_external_link(button: WebElement) -> str | None:
     '''
-    Clicks the job's "Apply" (company website) button and returns the company's application address, or None.
-    The new tab is closed again (Normal Apply opens the address in its own tab); the browser always ends on the LinkedIn tab.
+    The company's application address for the job's "Apply" (company website) button, or None.
+    In LinkedIn's 2026 layout the button is a link with the address in it: read, no click (a click there opens nothing the bot can see).
+    Otherwise clicks it; the new tab is closed again (Normal Apply opens the address in its own tab); the browser always ends on the LinkedIn tab.
     '''
+    try: link = company_link_from(button.get_attribute("href") or "")
+    except Exception: link = None
+    if link:
+        print_lg(f'   company application link: {link}')
+        return link
     before = set(driver.window_handles)
     try:
         click_button(button)
@@ -837,6 +855,7 @@ def open_external_link(button: WebElement) -> str | None:
             driver.back()
         else:
             link = None
+            print_lg("   the Apply button opened nothing")
     except Exception as e:
         print_lg("   couldn't open the company's Apply link:", str(e).splitlines()[0][:150] if str(e) else e)
         link = None
@@ -1003,6 +1022,22 @@ def easy_apply_button(modal: WebElement) -> tuple[str | None, WebElement | None]
 def click_button(button: WebElement) -> None:
     driver.execute_script('arguments[0].scrollIntoView({block: "center"});', button)
     try: button.click()
+    except Exception: driver.execute_script("arguments[0].click();", button)
+
+
+def press_button(button: WebElement) -> None:
+    '''
+    A click LinkedIn's 2026 job page acts on. It ignores clicks made by script (`click_button`'s fallback when something covers the
+    button): then the button is focused and Enter is pressed, which counts as the person's own action.
+    '''
+    driver.execute_script('arguments[0].scrollIntoView({block: "center"});', button)
+    try:
+        button.click()
+        return
+    except StaleElementReferenceException: raise
+    except Exception as e:
+        print_lg("   the click was blocked, pressing Enter on the button instead:", str(e).splitlines()[0][:140] if str(e) else type(e).__name__)
+    try: button.send_keys(Keys.ENTER)
     except Exception: driver.execute_script("arguments[0].click();", button)
 
 
@@ -1206,26 +1241,103 @@ def tab_crashed(error: Exception) -> bool:
     return "tab crashed" in str(error).lower()
 
 
-def recover_crashed_tab() -> None:
-    '''Chrome's tab died (it happens after many pages): continue in a fresh tab of the same browser, still logged in.'''
-    global linkedIn_tab
-    print_lg("The browser tab crashed, continuing in a new tab.")
+spare_tab = None         # An empty tab kept open: once the only tab has crashed Chrome refuses every command sent through it, even "new tab"
+
+
+def open_spare_tab() -> None:
+    '''Opens the empty spare tab (if it isn't open) and comes back to the current tab.'''
+    global spare_tab
     try:
-        old = driver.current_window_handle
+        if spare_tab and spare_tab in driver.window_handles: return
+        current = driver.current_window_handle
         driver.switch_to.new_window("tab")
-        new = driver.current_window_handle
-        try:
-            driver.switch_to.window(old); driver.close()
-        except Exception: pass
-        driver.switch_to.window(new)
-        linkedIn_tab = new
+        spare_tab = driver.current_window_handle
+        driver.switch_to.window(current)
     except Exception as e:
-        print_lg("Couldn't open a new tab:", str(e).splitlines()[0][:150] if str(e) else e)
+        spare_tab = None
+        print_lg("Couldn't open the spare tab:", str(e).splitlines()[0][:150] if str(e) else e)
+
+
+def recover_crashed_tab(reason: str = "The browser tab crashed") -> bool:
+    '''
+    Continues in a fresh tab of the same browser, still logged in, and closes the old one. For a crashed tab, and for a tab worn out by
+    many LinkedIn pages (its Easy Apply button stops reacting, then it crashes). The spare tab becomes the working tab and a new spare is
+    opened. True if a fresh tab is in use.
+    '''
+    global linkedIn_tab, jobs_in_tab, spare_tab
+    print_lg(f"{reason}, continuing in a new tab.")
+    jobs_in_tab = 0
+    try: before = list(driver.window_handles)   # Asks the browser, not the crashed tab ("current_window_handle" fails on it)
+    except Exception: before = []
+    new, problem = None, None
+    if spare_tab and spare_tab in before:
+        try:
+            driver.switch_to.window(spare_tab)
+            driver.execute_script("return 1")
+            new, spare_tab = spare_tab, None
+        except Exception as e: problem = e
+    if not new:
+        try:
+            driver.switch_to.new_window("tab")
+            new = driver.current_window_handle
+        except Exception as e:
+            problem = e
+            try:   # Ask Chrome itself for a new tab
+                driver.execute_cdp_cmd("Target.createTarget", {"url": "about:blank"})
+                sleep(1)
+                fresh = [handle for handle in driver.window_handles if handle not in before]
+                if fresh: new = fresh[-1]
+            except Exception as e2: problem = e2
+    if not new:
+        print_lg("Couldn't open a new tab:", str(problem).splitlines()[0][:150] if str(problem) else problem)
+        return False
+    for handle in before:   # Close the old (crashed / worn out) tab(s), not the spare
+        if handle in (new, spare_tab): continue
+        try:
+            driver.switch_to.window(handle); driver.close()
+        except Exception: pass
+    driver.switch_to.window(new)
+    linkedIn_tab = new
+    open_spare_tab()
+    return True
+
+
+jobs_in_tab = 0          # Jobs opened in the current tab: a fresh tab every `FRESH_TAB_EVERY` jobs keeps Chrome responsive
+forms_not_opened = 0     # Easy Apply forms in a row that didn't open: 2 = the tab is worn out
+FRESH_TAB_EVERY = 6      # LinkedIn's 2026 pages wear a tab out: it crashed after about 10 jobs
+
+
+def internet_down(error: Exception) -> bool:
+    '''A page didn't load because the internet dropped (Wi-Fi off, network changed...). The browser itself is fine.'''
+    message = str(error).lower()
+    return "net::err_" in message and any(text in message for text in ("internet_disconnected", "name_not_resolved", "network_changed", "network_io_suspended",
+                                                                        "connection_reset", "connection_timed_out", "timed_out", "address_unreachable",
+                                                                        "connection_closed", "connection_refused", "connection_failed", "proxy_connection_failed"))
+
+
+def wait_for_internet(max_minutes: float = 15) -> bool:
+    '''Waits until linkedin.com can be reached again (checked every 15 s). False after `max_minutes` or when Stop is clicked.'''
+    import socket
+    print_lg(f"\n>-> The internet connection dropped. Waiting for it to come back (up to {max_minutes:.0f} min)...")
+    control.status("No internet: waiting for it to come back")
+    end = time.time() + max_minutes * 60
+    while time.time() < end:
+        try:
+            socket.create_connection(("www.linkedin.com", 443), timeout=5).close()
+            print_lg(">-> Internet is back, carrying on.")
+            sleep(3)
+            return True
+        except OSError: pass
+        control.wait(15)
+        if control.stop_requested: return False
+    print_lg(">-> Still no internet, ending the run.")
+    return False
 
 
 def session_lost(error: Exception) -> bool:
     if isinstance(error, (NoSuchWindowException, InvalidSessionIdException)): return True
     message = str(error).lower()
+    if "net::err_" in message: return False   # A page didn't load (Eg: "ERR_INTERNET_DISCONNECTED"): the browser is still there
     return any(text in message for text in ("invalid session id", "no such window", "chrome not reachable", "disconnected", "target window already closed", "session deleted", "browser has closed"))
 
 
@@ -1378,6 +1490,44 @@ def card_job_id(card: WebElement) -> str:
 
 def is_new_layout_card(card: WebElement) -> bool:
     return (card.get_dom_attribute('componentkey') or "").startswith("job-card-component-ref-")
+
+
+class CardSnapshot:
+    '''
+    A 2026 job card read once from the results page (its text). Each job's own page is then opened directly, without reloading the
+    results page before every job (that reload was most of the time per job). Answers the few WebElement calls `get_job_main_details` makes.
+    '''
+    def __init__(self, job_id: str, text: str):
+        self.job_id, self.text = job_id, text
+    def get_dom_attribute(self, name: str) -> str | None:
+        return f"job-card-component-ref-{self.job_id}" if name == "componentkey" else None
+    get_attribute = get_dom_attribute
+    def find_elements(self, *args) -> list:
+        return []
+
+
+def read_card_snapshots(job_ids: list[str]) -> dict[str, CardSnapshot]:
+    '''The text of every 2026 card on the results page ({} in the older layout, whose cards are clicked in the list).'''
+    cards: dict[str, CardSnapshot] = {}
+    for job_id in job_ids:
+        if job_history and job_history.skip_reason_by_id(job_id):   # Skipped from its id alone, no text needed
+            cards[job_id] = CardSnapshot(job_id, "")
+            continue
+        try:
+            elements = driver.find_elements(By.XPATH, card_xpath(job_id))
+            if not elements: continue
+            card = elements[0]
+            if not is_new_layout_card(card): return {}
+            text = card.text or ""
+            if not text.strip():   # LinkedIn draws only the cards near the screen: scroll to it
+                driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card)
+                end = time.time() + 2
+                while time.time() < end and not text.strip():
+                    sleep(0.2)
+                    text = card.text or ""
+            if text.strip(): cards[job_id] = CardSnapshot(job_id, text)
+        except Exception: pass
+    return cards
 
 
 _DESCRIPTION_JS = r'''
@@ -1562,9 +1712,26 @@ def start_easy_apply(button: WebElement) -> bool:
     '''
     global easy_apply_skip_reason
     easy_apply_skip_reason = ""
-    click_button(button)
-    end = time.time() + 10
+    press_button(button)
+    started = time.time()
+    end, clicked_again, loading_seen = started + 12, False, False
     while time.time() < end:
+        # LinkedIn's 2026 form opens as an empty "Apply to <company>" dialog and loads its questions later: 1-10 s, longer when jobs are
+        # opened one after another. Waiting 12 s gave up on forms that were still loading, so wait up to 40 s while it loads.
+        if not loading_seen:
+            try: loading_seen = bool(driver.execute_script(
+                "return [...document.querySelectorAll('dialog[open]')].some(d => /^\\s*apply to /i.test(d.innerText || '') && !/safety reminder/i.test(d.innerText || ''))"))
+            except Exception: pass
+            if loading_seen: end = started + 40
+        if not clicked_again and time.time() - started > 4:   # Clicked before the page was ready (LinkedIn ignores it): click once more
+            clicked_again = True
+            if not driver.find_elements(By.XPATH, "//dialog[@open] | //div[@role='dialog']"):
+                try: press_button(button)
+                except Exception:
+                    kind, again = apply_button()
+                    if kind == "easy" and again is not None:
+                        try: press_button(again)
+                        except Exception: pass
         if safety_reminder_shown():   # LinkedIn warns about this employer and offers no way to continue: skip the job (it protects you too)
             easy_apply_skip_reason = "LinkedIn shows a job search safety reminder for this employer"
             discard_job()
@@ -1610,17 +1777,17 @@ def back_to_results(page_url: str) -> None:
     buffer(1)
 
 
-def handle_job(listing_id: str, state: RunState, page_url: str) -> str:
+def handle_job(listing_id: str, state: RunState, page_url: str, snapshot: CardSnapshot | None = None) -> str:
     '''
-    One job from the list: check it, open it, apply, save the result.
+    One job from the list: check it, open it, apply, save the result. `snapshot`: its 2026 card read before (the list isn't reopened).
     Returns "list-skip" (decided from the list, not opened), "skipped" (opened, doesn't fit), "failed", "applied" (sent), "saved" (external link saved) or "stop".
     '''
     global failed_count, skip_count, easy_applied_count, normal_applied_count, external_jobs_count, tabs_count, useNewResume
     # 1. The job card: handled before? senior title? Easy Apply? (no click needed)
-    back_to_results(page_url)
+    if snapshot is None: back_to_results(page_url)
     close_linkedin_dialogs()
     if dailyEasyApplyLimitReached: return "stop"
-    for attempt in range(3):   # LinkedIn redraws the list now and then: find the card again, then load the page again once
+    for attempt in range(3 if snapshot is None else 0):   # LinkedIn redraws the list now and then: find the card again, then load the page again once
         try:
             if attempt == 1: sleep(1)
             if attempt == 2:
@@ -1645,6 +1812,8 @@ def handle_job(listing_id: str, state: RunState, page_url: str) -> str:
             if attempt == 2:
                 print_lg(f"Couldn't open job card {listing_id}, skipping it. ({str(e).splitlines()[0][:150]})")
                 return "list-skip"
+    if snapshot is not None:
+        job_id, title, company, work_location, work_style, skip = get_job_main_details(snapshot, state.blacklisted, state.rejected)
     if skip: return "list-skip"
     if dailyEasyApplyLimitReached: return "stop"
     if "/jobs/search-results/" in driver.current_url or not driver.find_elements(By.XPATH, f"//li[@data-occludable-job-id='{job_id}']"):
@@ -1727,7 +1896,18 @@ def handle_job(listing_id: str, state: RunState, page_url: str) -> str:
         return "skipped"
     if kind == "easy":
         if easy_apply_stopped: return "stop" if dailyEasyApplyLimitReached else "skipped"   # Never click Easy Apply after LinkedIn paused it
-        if not start_easy_apply(button):
+        global forms_not_opened
+        opened = start_easy_apply(button)
+        if not opened and not easy_apply_stopped and not easy_apply_skip_reason:
+            forms_not_opened += 1
+            if forms_not_opened >= 2:   # Two in a row: the tab is worn out (a fresh browser opens the same forms fine). New tab, this job again
+                forms_not_opened = 0
+                if recover_crashed_tab("Easy Apply forms stopped opening in this tab"):
+                    open_job_page(job_id, quiet=True)
+                    again_kind, again_button = apply_button(job_id)
+                    if again_kind == "easy" and again_button is not None: opened = start_easy_apply(again_button)
+        if opened: forms_not_opened = 0
+        if not opened:
             if easy_apply_stopped:   # LinkedIn stopped Easy Apply: this job is tried again next run. Both mode carries on with company websites
                 failed_job(job_id, job_link, resume, date_listed, "Easy Apply paused by LinkedIn", easy_apply_stopped, application_link, screenshot_name)
                 pending_links.add(job_id, title, company, "Easy Apply paused by LinkedIn", job_link, job_link)
@@ -1772,6 +1952,7 @@ def handle_job(listing_id: str, state: RunState, page_url: str) -> str:
         application_link = open_external_link(button) if button is not None else None
         tabs_count = len(driver.window_handles)
         if not application_link:
+            print_lg("   failed: " + ("no Apply button found on the job page" if button is None else "couldn't get the company's application link"))
             failed_job(job_id, job_link, resume, date_listed, "No Apply button or link", "Couldn't open the Apply button or the company's link", "Unknown", screenshot_name)
             failed_count += 1
             return "failed"
@@ -1834,6 +2015,9 @@ def apply_extra_filters() -> None:
         print_lg("Couldn't set the extra filters (companies, industries...), continuing without them.", str(e).splitlines()[0][:150] if str(e) else "")
 
 
+new_job_search = False   # LinkedIn redirected to its 2026 job search (/jobs/search-results/): known after the first search
+
+
 def go_through_search(search: str, state: RunState) -> None:
     '''
     One position: a LinkedIn search with all your filters in the address (Easy Apply, date posted, experience level, job type,
@@ -1842,14 +2026,16 @@ def go_through_search(search: str, state: RunState) -> None:
     first_page = linkedin_search_url(search, search_location, easy_apply=(apply_mode == "easy"), date_posted=date_posted, experience=experience_level,
                                      job_type=job_type, on_site=on_site, sort_by=sort_by, under_10_applicants=under_10_applicants,
                                      in_your_network=in_your_network, fair_chance=fair_chance_employer)
+    global new_job_search, jobs_in_tab
     print_lg(f'\n{"_" * 100}\n>>>> Searching for: {search} <<<<\n{first_page}\n')
     control.status(f"Searching: {search}")
-    driver.get(first_page)
-    try: WebDriverWait(driver, 10, poll_frequency=0.5).until(lambda d: d.find_elements(By.XPATH, JOB_CARDS))
-    except TimeoutException: pass
-    sleep(2)   # LinkedIn may still be redirecting to its new search page
-    new_search = "/jobs/search-results/" in driver.current_url or driver.find_elements(By.XPATH, "//*[@role='button' and starts-with(@componentkey,'job-card-component-ref-')]")
-    if new_search:   # LinkedIn's 2026 search: location and level go in the words ("... jobs in India")
+    if not new_job_search:   # Known after the first search: LinkedIn's 2026 search is opened directly
+        driver.get(first_page)
+        try: WebDriverWait(driver, 10, poll_frequency=0.5).until(lambda d: d.find_elements(By.XPATH, JOB_CARDS))
+        except TimeoutException: pass
+        sleep(2)   # LinkedIn may still be redirecting to its new search page
+        new_job_search = bool("/jobs/search-results/" in driver.current_url or driver.find_elements(By.XPATH, "//*[@role='button' and starts-with(@componentkey,'job-card-component-ref-')]"))
+    if new_job_search:   # LinkedIn's 2026 search: location and level go in the words ("... jobs in India")
         first_page = linkedin_search_url(search, search_location, easy_apply=(apply_mode == "easy"), date_posted=date_posted, experience=experience_level,
                                          job_type=job_type, on_site=on_site, sort_by=sort_by, under_10_applicants=under_10_applicants,
                                          in_your_network=in_your_network, fair_chance=fair_chance_employer, plain_words=True)
@@ -1858,7 +2044,7 @@ def go_through_search(search: str, state: RunState) -> None:
     if companies or location or industry or job_function or job_titles or benefits or commitments or salary:
         apply_extra_filters()
         first_page = with_page(driver.current_url, 0)   # LinkedIn adds those filters to the address, keep them for the next pages
-    applied_here, pages_without_new = 0, 0
+    applied_here, pages_without_new, previous_ids = 0, 0, None
     for page in range(40):
         page_url = with_page(first_page, page)
         if page > 0:
@@ -1871,6 +2057,11 @@ def go_through_search(search: str, state: RunState) -> None:
             print_lg(">-> No more jobs." if page else f'LinkedIn found no jobs for "{search}" with these filters.')
             return
         listing_ids = page_job_ids()
+        if listing_ids == previous_ids:   # LinkedIn shows the last page again for pages past the end
+            print_lg(">-> Last page of results.")
+            return
+        previous_ids = listing_ids
+        snapshots = read_card_snapshots(listing_ids)
         new_on_page = 0
         for listing_id in listing_ids:
             # Control window: wait while paused, stop / quit if asked. A "Skip" clicked between jobs is ignored.
@@ -1878,7 +2069,9 @@ def go_through_search(search: str, state: RunState) -> None:
             control.clear_skip()
             if control.stop_requested or daily_limit_reached() or dailyEasyApplyLimitReached: return
             if keep_screen_awake: pyautogui.press('shiftright')
-            result = handle_job(listing_id, state, page_url)
+            if snapshots and jobs_in_tab >= FRESH_TAB_EVERY: recover_crashed_tab(f"{jobs_in_tab} jobs opened in this tab")   # Before it wears out
+            result = handle_job(listing_id, state, page_url, snapshots.get(listing_id))
+            if result != "list-skip": jobs_in_tab += 1
             if result == "stop": return
             if result != "list-skip": new_on_page += 1
             if result == "applied" and not (control.stop_requested or daily_limit_hit() or dailyEasyApplyLimitReached): after_application()
@@ -1892,7 +2085,7 @@ def go_through_search(search: str, state: RunState) -> None:
                 if applied_here >= switch_number:
                     print_lg(f">-> {applied_here} applications for this position (switch_number), next search.")
                     return
-        back_to_results(page_url)
+        if not snapshots: back_to_results(page_url)   # Older layout: the next-page button is read on the list
         # Newest jobs come first: pages with only jobs you've already handled mean the rest is old too
         pages_without_new = 0 if new_on_page else pages_without_new + 1
         if stop_after_pages_without_new_jobs and pages_without_new >= stop_after_pages_without_new_jobs:
@@ -1900,7 +2093,7 @@ def go_through_search(search: str, state: RunState) -> None:
             return
         # Last page: fewer than a full page of jobs AND no button for the next page (LinkedIn may draw cards late, so not the count alone)
         next_page = driver.find_elements(By.XPATH, f"//button[@aria-label='Page {page + 2}'] | //button[contains(@aria-label, 'next page') or contains(@aria-label, 'Next page') or contains(@class, 'pagination__button--next')]")
-        if len(listing_ids) < JOBS_PER_PAGE and not next_page:
+        if len(listing_ids) < JOBS_PER_PAGE and not next_page and not snapshots:   # 2026 layout: the next page is loaded, an empty one ends the search
             print_lg(">-> Last page of results.")
             return
 
@@ -1919,7 +2112,13 @@ def apply_to_jobs(search_terms: list[str]) -> None:
             wait_for(delay_between_searches, "delay_between_searches")
             if control.stop_requested: return
         try:
-            go_through_search(search, state)
+            try: go_through_search(search, state)
+            except WebDriverException as e:
+                if not internet_down(e): raise
+                if not wait_for_internet():
+                    control.stop_requested = True   # No internet for 15 min (or Stop clicked): end the run with its summary
+                    return
+                go_through_search(search, state)   # Same position again: jobs handled before the drop are skipped from the list
         except StaleElementReferenceException:
             print_lg("The page changed while reading it, next search.")
         except TimeoutException:
@@ -1971,6 +2170,16 @@ def choose_apply_mode() -> None:
         else: apply_mode = choices.get(pyautogui.confirm("Which applications should the bot do?\n\nEasy Apply: the form opens inside LinkedIn.\nNormal Apply: the company's own website opens and the bot fills it (Greenhouse, Lever, Ashby, Google Forms, plain company forms, sign-up if needed). Jobs it can't finish are saved in all excels/apply_by_hand.html.", "Choose apply mode", list(choices)), "easy")
     easy_apply_only = apply_mode == "easy"
     print_lg(f'Apply mode: "{apply_mode}"')
+
+
+def choose_speed() -> None:
+    '''Sets this run's delays, breaks and limits from the speed preset (Safe / Normal / Fast / My settings), asked in a popup if `apply_speed` is "ask".'''
+    from modules.speed import chosen_speed, apply_speed as use_speed, ask_text, BUTTONS
+    speed = chosen_speed(apply_speed)
+    if speed == "ask":
+        if run_in_background or apply_mode in ("feed", "connect"): speed = "safe"
+        else: speed = BUTTONS.get(pyautogui.confirm(ask_text(), "Choose applying speed", list(BUTTONS)), "normal")
+    print_lg(use_speed(globals(), speed))
 
 
 feed_counts: dict = {}   # Feed jobs results, for the summary
@@ -2038,6 +2247,7 @@ def main() -> None:
         global run_started
         run_started = time.time()
         choose_apply_mode()
+        choose_speed()
         if show_control_panel and not run_in_background and not os.environ.get("APPLY_AND_PRAY_DASHBOARD"): control.start_panel()   # Started from the dashboard: its Run page is the control panel
         answer_resolver.review_ai_answers = review_ai_answers
         answer_resolver.popup_timeout_minutes = popup_timeout_minutes
@@ -2059,6 +2269,7 @@ def main() -> None:
         if not is_logged_in_LN(): login_LN()
         
         linkedIn_tab = driver.current_window_handle
+        open_spare_tab()   # Lets the bot carry on if this tab crashes
 
         # # Login to ChatGPT in a new tab for resume customization
         # if use_resume_generator:
@@ -2135,7 +2346,7 @@ def main() -> None:
     except QuitBot:
         print_lg("You clicked 'Quit now' in the control window.")
     except (NoSuchWindowException, WebDriverException) as e:
-        print_lg("Browser window closed or session is invalid. Exiting.", str(e).splitlines()[0][:200])
+        print_lg("Browser closed, or a browser error ended the run. Exiting.", str(e).splitlines()[0][:200])
     except Exception as e:
         critical_error_log("In Applier Main", e)
         pyautogui.alert(e,alert_title)
@@ -2163,26 +2374,20 @@ def main() -> None:
             summary += "\nTop skip reasons:\n" + "\n".join(f"  {count} x {reason}" for reason, count in skip_reasons.most_common(6)) + "\n"
         if randomly_answered_questions: print_lg("\n\nQuestions randomly answered:\n  {}  \n\n".format(";\n".join(str(question) for question in randomly_answered_questions)))
         quotes = choice([
-            "Never quit. You're one step closer than before. - Shubham", 
-            "All the best with your future interviews, you've got this. - Shubham", 
-            "Keep up with the progress. You got this. - Shubham", 
-            "If you're tired, learn to take rest but never give up. - Shubham",
-            "Success is not final, failure is not fatal, It is the courage to continue that counts. - Winston Churchill (Not a sponsor)",
-            "Believe in yourself and all that you are. Know that there is something inside you that is greater than any obstacle. - Christian D. Larson (Not a sponsor)",
-            "Every job is a self-portrait of the person who does it. Autograph your work with excellence. - Jessica Guidobono (Not a sponsor)",
-            "The only way to do great work is to love what you do. If you haven't found it yet, keep looking. Don't settle. - Steve Jobs (Not a sponsor)",
-            "Opportunities don't happen, you create them. - Chris Grosser (Not a sponsor)",
-            "The road to success and the road to failure are almost exactly the same. The difference is perseverance. - Colin R. Davis (Not a sponsor)",
-            "Obstacles are those frightful things you see when you take your eyes off your goal. - Henry Ford (Not a sponsor)",
-            "The only limit to our realization of tomorrow will be our doubts of today. - Franklin D. Roosevelt (Not a sponsor)",
+            "Never quit. You're one step closer than before.",
+            "All the best with your interviews, you've got this.",
+            "Keep up with the progress. You got this.",
+            "If you're tired, learn to rest, but never give up.",
+            "Success is not final, failure is not fatal: it is the courage to continue that counts. - Winston Churchill",
+            "Opportunities don't happen, you create them. - Chris Grosser",
+            "The only limit to our realization of tomorrow will be our doubts of today. - Franklin D. Roosevelt",
             ])
-        sponsors = "Be the first to have your name here!"
         timeSaved = (easy_applied_count * 80) + (normal_applied_count * 120) + (external_jobs_count * 20) + (skip_count * 10)
         timeSavedMsg = ""
         if timeSaved > 0:
             timeSaved += 60
-            timeSavedMsg = f"In this run, you saved approx {round(timeSaved/60)} mins ({timeSaved} secs), if it helped, star the project on GitHub."
-        msg = f"{quotes}\n\n\n{timeSavedMsg}\nProject, help and bug reports: https://github.com/saif-siddiqui06/Apply-and-Pray\n\n\nSummary:\n{summary}\n\n\nBest regards,\nShubham\nhttps://www.linkedin.com/in/shubham-sunil-kumar-333547133/\n\nTop Sponsors:\n{sponsors}"
+            timeSavedMsg = f"In this run you saved about {round(timeSaved/60)} min. If it helped, star the project on GitHub.\n"
+        msg = f"{quotes}\n\n{timeSavedMsg}\nSummary:\n{summary}\n\nHelp and bug reports: https://github.com/saif-siddiqui06/Apply-and-Pray\n\nGood luck!\nApply & Pray"
         print_lg("\n" + "#" * 60 + "\n" + summary + "#" * 60)   # Once in the log; the popup below shows the same summary
         if not os.environ.get("APPLY_AND_PRAY_DASHBOARD"): pyautogui.alert(msg, "Exiting..")   # From the dashboard: the summary shows on its Run page, nobody would close this
         print_lg("Closing the browser...")

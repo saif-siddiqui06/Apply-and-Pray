@@ -207,22 +207,34 @@ The summary at the end shows **applications per hour** (time paused from the con
 
 ### Speed and delays
 
-All in `config/settings.py`, in the **SPEED AND DELAYS** section. Every delay is `(min, max)` in seconds: the bot waits a random time
+**Applying speed** is chosen at the start: in the dashboard's Run tab (a drop-down), or in a popup when you start the bot directly
+(`apply_speed = "ask"` in `config/settings.py`; set it to `"safe"`, `"normal"`, `"fast"` or `"custom"` to skip the popup).
+
+| Speed | Roughly | Daily limit |
+|---|---|---|
+| Safe | 10-15 applications an hour, long pauses | 30 |
+| Normal | 20-25 an hour | 50 |
+| Fast | up to 40 an hour, as fast as pages load (higher risk of LinkedIn noticing) | 80 |
+| My settings (`custom`) | the delays and limits below, as you set them | yours |
+
+The presets are in `modules/speed.py`. With **My settings**, everything comes from `config/settings.py`, in the **SPEED AND DELAYS** section. Every delay is `(min, max)` in seconds: the bot waits a random time
 between the two numbers. `(0, 0)` means no wait. Pause and Quit in the control window work during every wait; "Stop after this job"
 ends the waits between jobs (the current application still finishes at the normal pace).
 
 | Setting | Default | When |
 |---|---|---|
-| `delay_after_application` | `(60, 120)` | after each application is sent |
-| `delay_after_skipped_job` | `(3, 8)` | after a job was opened and then skipped or failed |
-| `delay_before_opening_job` | `(2, 5)` | before clicking the next job in the list |
-| `delay_between_form_pages` | `(2, 5)` | before Next / Review on each Easy Apply page |
-| `delay_before_submit` | `(3, 7)` | before Submit (Easy Apply and company websites) |
-| `delay_between_result_pages` | `(5, 12)` | before the next page of search results |
-| `delay_between_searches` | `(30, 90)` | before searching the next position |
-| `break_every_applications` / `break_minutes` | `8` / `(10, 20)` | a longer break (minutes) every 8 applications, `0` = never |
-| `max_applications_per_hour` | `12` | when reached, waits until the oldest application of the last hour is 1 hour old, `0` = no limit |
-| `max_applications_per_day` | `50` | when reached, stops for today, `0` = no limit |
+| `delay_after_application` | `(8, 15)` | after each application is sent |
+| `delay_after_skipped_job` | `(3, 6)` | after a job was opened and then skipped or failed |
+| `delay_before_opening_job` | `(2, 5)` | before opening the next job |
+| `delay_between_form_pages` | `(1, 3)` | before Next / Review on each Easy Apply page |
+| `delay_before_submit` | `(2, 5)` | before Submit (Easy Apply and company websites) |
+| `delay_between_result_pages` | `(3, 6)` | before the next page of search results |
+| `delay_between_searches` | `(10, 20)` | before searching the next position |
+| `break_every_applications` / `break_minutes` | `10` / `(3, 6)` | a longer break (minutes) every 10 applications, `0` = never |
+| `max_applications_per_hour` | `15` | when reached, waits until the oldest application of the last hour is 1 hour old, `0` = no limit |
+| `max_applications_per_day` | `30` | when reached, stops for today, `0` = no limit |
+
+If the internet drops during a run, the bot waits up to 15 minutes for it to come back and carries on.
 
 **If LinkedIn says "We noticed you're applying at a fast pace ... we've briefly paused Easy Apply"**, the bot stops Easy Apply at once:
 in Easy Apply mode the run ends; in Both mode it carries on with company-website jobs only. The job is kept to try again next run and

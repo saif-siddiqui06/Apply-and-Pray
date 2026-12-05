@@ -145,6 +145,16 @@ class AnswerResolver:
                                          note="Written by AI from your details and resume. Edit it if needed.")
                 self.last_source = "ai"
                 return answer
+        # The usual safe answer ("Are you at least 18?" -> Yes, "Have you worked for us before?" -> No) before asking you
+        try:
+            from modules.external.profile import fallback_answer
+            usual = fallback_answer({"label": question, "kind": question_type}, options)
+        except Exception: usual = None
+        if usual:
+            answer = match_option(usual, options) if options else usual
+            if answer is not None:
+                self.last_source = "fallback"
+                return answer
         if allow_popup: return self.ask_user(question, question_type, options, company, job_title)
         return None
 

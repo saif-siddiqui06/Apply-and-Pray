@@ -127,7 +127,7 @@ or <code>http://localhost:1234/v1/</code> (LM Studio).</p>
             {"section": "questions", "name": "linkedin_headline", "label": "Headline", "type": "text", "placeholder": "Final-year CSE student | Python, SQL, ML"},
             {"section": "questions", "name": "linkedin_summary", "label": "Short summary about you", "type": "textarea"},
             {"section": "settings", "name": "max_applications_per_day", "label": "Most applications per day", "type": "number",
-             "help": "LinkedIn restricts accounts that apply too much. 30 is a safe default; 0 = no limit (not recommended)."},
+             "help": "Used when the Run tab's speed is \"My settings\" (Safe = 30, Normal = 50, Fast = 80). LinkedIn restricts accounts that apply too much; 0 = no limit (not recommended)."},
             {"section": "portal_login", "name": "portal_email", "label": "Email for job-site accounts", "type": "email", "help": "Empty = your application email."},
             {"section": "portal_login", "name": "portal_password", "label": "Password for job-site accounts", "type": "password"},
         ],

@@ -7,7 +7,7 @@ import json
 import time
 import urllib.request
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 REPO = "saif-siddiqui06/Apply-and-Pray"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 _cache: dict = {"at": 0.0, "result": None}

@@ -47,6 +47,15 @@
         <h1>Run the bot</h1>
         <p class="muted">A Chrome window opens and the bot works in it. Keep this page open to control it.</p>
         <div class="modes" id="modes"></div>
+        <label class="field" style="max-width:520px;margin-bottom:12px"><span><b>Applying speed</b></span>
+          <select id="run-speed">
+            <option value="safe">Safe: slow and careful, about 10-15 applications an hour, 30 a day</option>
+            <option value="normal">Normal: about 20-25 an hour, 50 a day (recommended)</option>
+            <option value="fast">Fast: as fast as pages load, up to 40 an hour, 80 a day (higher risk)</option>
+            <option value="custom">My settings: the delays and limits from config/settings.py</option>
+          </select>
+          <small class="muted">Faster means more applications, but LinkedIn is more likely to notice. If LinkedIn says you're applying too fast, go back to Safe for a few days.</small>
+        </label>
         <label class="checkbox" style="margin-bottom:14px"><input type="checkbox" id="test-run">
           <span><b>Test run</b>: fill the forms but never press the final Submit (nothing is sent). Good for trying the bot first.</span></label>
         <div class="row gap wrap">

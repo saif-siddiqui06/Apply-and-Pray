@@ -132,11 +132,15 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
         if re.search(r'\b(current|present|most recent) (company|employer|organi[sz]ation)\b', label) or name.strip() in ("org", "org org", "company"): return recent_employer or None
         if re.search(r'\bmonths? of (professional |work |relevant |total )?experience\b|\badditional months\b', label): return "0"   # Experience is counted in whole years
         if re.search(r'\byears? of (professional |work |relevant |total )?experience\b|\bhow many years\b|\bexperience \(years\)|\b(total |work )?experience (in|\(in) years\b', label) \
-                or re.fullmatch(r'(total |overall |work |relevant )?(work )?experience', label): return years_of_experience
+                or re.fullmatch(r'(total |overall |work |relevant )?(work )?experience', label) \
+                or re.fullmatch(r'(please )?(select|enter|choose|what is|mention)? ?(your )?(total |overall |relevant )?(professional |work |industry )?experience( \(.{0,20}\))?\??', label): return years_of_experience
     if re.search(r'^what is your (salary |ctc |pay )?expectations?\??$|^(salary |ctc )?expectations?\??$', label): return _salary(label, desired_salary)
-    if re.search(r'how soon can you (join|start)|when can you (join|start)|joining (time|period|date)|availability to (join|start)|days to join|time to join', label):
+    if re.search(r'how soon can you (join|start)|when can you (join|start)|joining (time|period|date)|availability to (join|start)|days to join|time to join'
+                 r'|(be able|available) to (begin|start|join)|when (would|could|will) you (be able to )?(begin|start|join)|earliest (start|joining|possible start)', label):
         if "month" in label: return str(notice_period // 30)
         if "week" in label: return str(notice_period // 7)
+        if "day" not in label and kind in ("text", "textarea", "select", "single_select", "radio"):   # "When would you be able to begin?" in words
+            return "Immediately" if int(notice_period or 0) <= 0 else f"In {notice_period} days (notice period)"
         return str(notice_period)
     if "notice period" in label or "notice" in label and "days" in label:
         if "month" in label: return str(notice_period // 30)
@@ -225,6 +229,13 @@ def fallback_answer(field: dict, options: list[str] | None = None, job_location:
         return pick(recent_employer) if (options and recent_employer) else (recent_employer or None)
     if re.search(r'have you (ever )?(previously )?(worked|been employed|been an employee|interned) (at|for|with|by)|(directly )?employed by .{0,40}government|former employee', label):
         return pick("No", "I have not", "Never")
+    if re.search(r'\b(at least|over|above|older than) (the age of )?18\b|\b18 years (of age )?(or|and) (older|above)|\blegal (working )?age\b', label):
+        return pick("Yes", "I am")
+    if re.search(r'\boci\b|overseas citizen(ship)? of india|\bpio card\b', label):
+        return pick("No")
+    # "Experience in Machine Learning?": your years of experience (0 for a fresher), only as a typed number
+    if not options and re.match(r'^(how much |years of |total )?experience (in|with|on) ', label):
+        return str(years_of_experience) if str(years_of_experience).strip() else None
     if re.search(r'\b(nationality|citizenship)\b', label) and country:
         demonym = _DEMONYMS.get(country.strip().lower(), "")
         if not options: return demonym or country

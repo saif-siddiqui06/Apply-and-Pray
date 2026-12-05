@@ -94,6 +94,9 @@ ai_skill_extraction = False          # True or False, Note: True or False are ca
 review_ai_answers = False          # True or False, Note: True or False are case-sensitive
 
 # >>>>>>>>>>> SPEED AND DELAYS (change these by hand) <<<<<<<<<<<
+# Applying speed: "safe", "normal", "fast" (presets for all the delays and limits below, see modules/speed.py),
+# "custom" (the values below as you set them) or "ask" (a popup asks at the start; the dashboard's Run tab has its own choice).
+apply_speed = "ask"
 '''
 Every delay is (min, max) in SECONDS: the bot waits a random time between the two numbers, so it never waits the same time twice.
 (0, 0) = no wait. Bigger numbers = slower, but safer for your LinkedIn account.

@@ -165,6 +165,7 @@ def _write_control(change: dict) -> None:
 def start_bot():
     data = request.get_json(force=True) or {}
     mode, test_run = data.get("mode"), bool(data.get("test"))
+    speed = data.get("speed") if data.get("speed") in ("safe", "normal", "fast", "custom") else "safe"
     feature = {"easy": "easy", "normal": "normal", "both": "normal", "feed": "feed", "connect": "connect"}.get(mode)
     if not feature: return jsonify({"error": "Choose a mode."}), 400
     if not setup_steps.unlocked(feature) or (mode == "both" and not setup_steps.unlocked("easy")):
@@ -175,7 +176,7 @@ def start_bot():
         try: os.remove(path)
         except OSError: pass
     _bot["log_start"] = os.path.getsize(LOG_FILE) if os.path.exists(LOG_FILE) else 0
-    environment = dict(os.environ, APPLY_AND_PRAY_MODE=mode, APPLY_AND_PRAY_DASHBOARD="1", PYTHONIOENCODING="utf-8", APPLY_AND_PRAY_TEST_RUN="1" if test_run else "0")
+    environment = dict(os.environ, APPLY_AND_PRAY_MODE=mode, APPLY_AND_PRAY_DASHBOARD="1", PYTHONIOENCODING="utf-8", APPLY_AND_PRAY_TEST_RUN="1" if test_run else "0", APPLY_AND_PRAY_SPEED=speed)
     _bot["process"] = subprocess.Popen(command("bot"), cwd=APP_HOME, env=environment,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
     _bot["mode"], _bot["started"], _bot["test"] = mode, datetime.now().strftime("%H:%M"), test_run

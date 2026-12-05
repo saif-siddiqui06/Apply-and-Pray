@@ -277,10 +277,13 @@ function renderModes() {
   }));
 }
 
+try { const saved = localStorage.getItem("speed"); if (saved) $("#run-speed").value = saved; else $("#run-speed").value = "normal"; } catch (e) { $("#run-speed").value = "normal"; }
+$("#run-speed").addEventListener("change", () => { try { localStorage.setItem("speed", $("#run-speed").value); } catch (e) { /* fine */ } });
+
 $("#start-btn").addEventListener("click", async () => {
   $("#run-error").textContent = "";
   if (!selectedMode || $(`#modes .mode[data-mode="${selectedMode}"]`)?.disabled) { $("#run-error").textContent = "Choose a mode first."; return; }
-  try { renderRun(await api("/api/run/start", { json: { mode: selectedMode, test: $("#test-run").checked } })); startRunPolling(); }
+  try { renderRun(await api("/api/run/start", { json: { mode: selectedMode, test: $("#test-run").checked, speed: $("#run-speed").value } })); startRunPolling(); }
   catch (e) { $("#run-error").textContent = e.message; }
 });
 
