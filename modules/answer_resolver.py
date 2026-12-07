@@ -11,6 +11,7 @@ from typing import Callable
 from modules.helpers import print_lg
 from modules.answer_store import AnswerStore, match_option, normalize_question
 import os
+import time
 from modules.popup import ask_user as popup_ask_user
 from modules import questions_queue
 
@@ -39,6 +40,14 @@ class AnswerResolver:
         self.last_source = None     # "saved", "profile", "ai", "user" or None, for logging
         self._job_answers: dict[str, str | None] = {}   # Popup / AI results for the current application, `None` = you skipped it
         self._away = False
+        self._away_since = 0.0   # When a popup last went unanswered: for `AWAY_MINUTES` no popup waits (each wait cost a whole minute per job)
+
+
+    AWAY_MINUTES = 15
+
+    def away(self) -> bool:
+        '''A popup went unanswered in this application, or in the last `AWAY_MINUTES` minutes: you're not at the computer.'''
+        return self._away or (self._away_since and time.time() - self._away_since < self.AWAY_MINUTES * 60)
 
 
     def start_job(self) -> None:
@@ -90,8 +99,11 @@ class AnswerResolver:
             if answer is not None and options: answer = match_option(answer, options)
             if answer is not None: self.last_source = "user"
             return answer
-        if allow_save and self._away:
-            print_lg(f'Not asking for "{question}": an earlier popup of this application went unanswered')
+        if allow_save and self.away():
+            print_lg(f'Not asking for "{question}": an earlier popup went unanswered, you seem to be away')
+            if os.environ.get("APPLY_AND_PRAY_DASHBOARD"):   # Still listed in the dashboard's Questions tab, to answer later
+                try: ask_user(question, question_type, options, company, job_title, suggestion, note, allow_save, timeout_seconds=0.01)
+                except Exception: pass
             self._job_answers[key] = None
             return None
         print_lg(f'Asking you for: "{question}"')
@@ -106,7 +118,13 @@ class AnswerResolver:
         try: result = ask_user(question, question_type, options, company, job_title, suggestion, note, allow_save,
                                timeout_seconds=self.popup_timeout_minutes * 60, ai_writer=writer)
         except TimeoutError: result, timed_out = None, True
-        if timed_out: self._away = True
+        if timed_out:
+            if not self.away():
+                print_lg(f"No answer: you seem to be away. For the next {self.AWAY_MINUTES} min the bot won't wait for answers"
+                         " (questions it can't answer are skipped, those jobs are saved to apply by hand).")
+            self._away, self._away_since = True, time.time()
+        elif result is not None:
+            self._away_since = 0.0   # You're here
         if self.on_popup_closed:
             try: self.on_popup_closed()
             except Exception: pass

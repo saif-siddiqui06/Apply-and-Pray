@@ -18,17 +18,18 @@ SPEEDS: dict[str, dict] = {
     "normal": {
         "label": "Normal",
         "about": "about 20-25 applications an hour, 50 a day",
-        "delay_after_application": (4, 8), "delay_after_skipped_job": (1, 3), "delay_before_opening_job": (1, 2),
-        "delay_between_form_pages": (0.5, 1.5), "delay_before_submit": (1, 3), "delay_between_result_pages": (2, 4),
-        "delay_between_searches": (5, 10), "break_every_applications": 15, "break_minutes": (2, 4),
+        "delay_after_application": (3, 6), "delay_after_skipped_job": (0.5, 2), "delay_before_opening_job": (0.5, 1.5),
+        "delay_between_form_pages": (0.5, 1.5), "delay_before_submit": (1, 2), "delay_between_result_pages": (1, 3),
+        "delay_between_searches": (3, 8), "break_every_applications": 20, "break_minutes": (1, 2),
         "max_applications_per_hour": 25, "max_applications_per_day": 50,
     },
     "fast": {
         "label": "Fast",
         "about": "as fast as the pages load: up to 40 applications an hour, 80 a day. Higher risk of LinkedIn noticing",
-        "delay_after_application": (2, 4), "delay_between_form_pages": (0.3, 1), "delay_after_skipped_job": (0, 1),
-        "delay_before_opening_job": (0, 1), "delay_before_submit": (0.5, 1.5), "delay_between_result_pages": (1, 2),
-        "delay_between_searches": (2, 5), "break_every_applications": 25, "break_minutes": (1, 2),
+        # Pauses where a person also pauses (after sending, a short break), almost none while only reading jobs
+        "delay_after_application": (1, 3), "delay_between_form_pages": (0.2, 0.8), "delay_after_skipped_job": (0, 0.5),
+        "delay_before_opening_job": (0, 0.5), "delay_before_submit": (0.5, 1), "delay_between_result_pages": (0.5, 1.5),
+        "delay_between_searches": (1, 3), "break_every_applications": 30, "break_minutes": (0.5, 1),
         "max_applications_per_hour": 40, "max_applications_per_day": 80,
     },
 }

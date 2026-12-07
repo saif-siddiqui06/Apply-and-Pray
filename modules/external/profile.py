@@ -129,7 +129,8 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
     if job_title and re.search(r'\b(job position|job role|job title|position (you are )?applying|role (you are )?applying|applying for|applied for|desired (role|position)|interested position|select (the )?(position|role|domain|internship))\b|^(position|role|domain|internship|profile)$', label):
         return job_title
     if not yes_no_question:
-        if re.search(r'\b(current|present|most recent) (company|employer|organi[sz]ation)\b', label) or name.strip() in ("org", "org org", "company"): return recent_employer or None
+        if (re.search(r'\b(current|present|most recent) (company|employer|organi[sz]ation)\b', label) and not re.search(r'\bnotice\b|\bctc\b|\bsalary\b', label)) \
+                or name.strip() in ("org", "org org", "company"): return recent_employer or None
         if re.search(r'\bmonths? of (professional |work |relevant |total )?experience\b|\badditional months\b', label): return "0"   # Experience is counted in whole years
         if re.search(r'\byears? of (professional |work |relevant |total )?experience\b|\bhow many years\b|\bexperience \(years\)|\b(total |work )?experience (in|\(in) years\b', label) \
                 or re.fullmatch(r'(total |overall |work |relevant )?(work )?experience', label) \
@@ -199,6 +200,41 @@ def profile_alternatives(field: dict, job_location: str = "") -> list[str]:
     return []
 
 
+# Your details + resume text (set by the bot at the start): "Have you worked with Databricks?" is answered from it when the AI can't answer
+RESUME_TEXT = ""
+
+
+def set_resume_text(text: str) -> None:
+    global RESUME_TEXT
+    RESUME_TEXT = text or ""
+
+
+# "Have you worked with Databricks?", "Do you have experience in Microsoft Azure?", "Are you familiar with SQL?" -> the skill
+_SKILL_QUESTION = re.compile(r'^(have you (ever )?(worked|work) (with|on|in)|do you have (any |prior |hands[- ]on |working |practical )?(experience|knowledge|exposure|expertise) (in|with|on|of)'
+                             r'|are you (familiar|comfortable|proficient|experienced|skilled|good) (with|in|at)|do you know|have you used|have you (ever )?(built|deployed|developed|implemented|done))\s+(.+?)\??$')
+_SKILL_FILLER = re.compile(r'\b(the|a|an|any|some|tools?|technolog(y|ies)|platforms?|frameworks?|concepts?|projects?|skills?|basics?|of|using|like|such as|etc)\b')
+
+
+def _in_resume(skill: str) -> bool | None:
+    """True / False when the skill is / isn't in your resume, None without resume text or for a vague skill."""
+    text = " " + re.sub(r'[^a-z0-9+#.]+', ' ', RESUME_TEXT.lower()) + " "
+    if len(text) < 200: return None
+    words = [w for w in re.sub(r'[^a-z0-9+#.]+', ' ', _SKILL_FILLER.sub(' ', skill.lower())).split() if w]
+    if not words or len(words) > 4: return None
+    phrase = " ".join(words)
+    if f" {phrase} " in text or f" {phrase.replace(' ', '')} " in text: return True   # "Data Bricks" / "Databricks"
+    if len(words) == 1: return False
+    return all(f" {w} " in text for w in words if len(w) > 2) or False   # "Microsoft Azure" when the resume says "Azure ... Microsoft"
+
+
+def _degree_level() -> str | None:
+    """"PG" (a master's done), "UG" (a bachelor's), or None if neither your settings nor your resume say."""
+    text = f'{getattr(_questions, "highest_degree", "") or ""} {RESUME_TEXT}'.lower()
+    if re.search(r'\bm\.?\s?tech\b|\bm\.?\s?e\b(?! ?-)|\bm\.?\s?sc\b|\bmba\b|\bmca\b|\bmaster|\bpost ?graduat|\bm\.?\s?s\b(?= in)', text): return "PG"
+    if re.search(r'\bb\.?\s?tech\b|\bb\.?\s?e\b(?! ?-)|\bb\.?\s?sc\b|\bbca\b|\bbba\b|\bbachelor|\bb\.?\s?com\b|\bgraduat', text): return "UG"
+    return None
+
+
 # Questions nearly every applicant answers the same way. Used only when your saved answers, profile and AI had no answer, before the popup
 _WILLING = re.compile(r'\b(ready|willing|comfortable|open|able|okay|ok|happy|available|fine) (to |with |for )?(work|relocat|commut|travel|join|attend|meet|come|be based|go|report|start)')
 _WILLING_CHOICE = re.compile(r'\b(work|working) (from|in|at) (the )?(office|location|site|client)|\bin[- ]person\b|\bon[- ]?site\b|\bhybrid\b|\brelocat')   # Only with Yes / No choices
@@ -223,7 +259,8 @@ def fallback_answer(field: dict, options: list[str] | None = None, job_location:
     if _WILLING.search(label) or (options and _WILLING_CHOICE.search(label)):
         return pick("Yes", "I am", "I'm", "Sure", "Definitely")
     # Freshers: no previous employer; nobody applying here worked for this company / a government before (asked as Yes / No)
-    if re.search(r'(most recent|current|present|previous|last) (company|employer|organi[sz]ation|job)|recently worked|where (do|did) you (currently )?work', label):
+    if re.search(r'(most recent|current|present|previous|last) (company|employer|organi[sz]ation|job)|recently worked|where (do|did) you (currently )?work', label) \
+            and not re.search(r'\bnotice\b|\bctc\b|\bsalary\b', label):
         if str(years_of_experience).strip() in ("0", "") and not (recent_employer or "").strip():
             return pick("Fresher", "None", "Not applicable", "N/A") if options else "Fresher (no previous employer)"
         return pick(recent_employer) if (options and recent_employer) else (recent_employer or None)
@@ -231,11 +268,43 @@ def fallback_answer(field: dict, options: list[str] | None = None, job_location:
         return pick("No", "I have not", "Never")
     if re.search(r'\b(at least|over|above|older than) (the age of )?18\b|\b18 years (of age )?(or|and) (older|above)|\blegal (working )?age\b', label):
         return pick("Yes", "I am")
-    if re.search(r'\boci\b|overseas citizen(ship)? of india|\bpio card\b', label):
+    # "Have you ever been issued a Cisco Employee ID or Email Address?", "Do you have an employee ID with us?": not an employee here
+    if re.search(r'\b(issued|given|have|had|hold|held)\b.{0,40}\b(employee|staff|worker) (id|number|email|badge)', label) and pick("No"):
+        return pick("No", "I have not", "Never")
+    if re.search(r'\boci\b|overseas citizen(ship)? of india|\bpio card\b', label) and pick("No"):
         return pick("No")
     # "Experience in Machine Learning?": your years of experience (0 for a fresher), only as a typed number
     if not options and re.match(r'^(how much |years of |total )?experience (in|with|on) ', label):
         return str(years_of_experience) if str(years_of_experience).strip() else None
+    # "Have you worked with Databricks?": Yes if your resume mentions it, else No (honest, and the form can go on)
+    if options or kind in ("radio", "select", "single_select"):
+        skill = _SKILL_QUESTION.match(label.strip())
+        if skill:
+            found = _in_resume(skill.group(skill.lastindex))
+            if found is not None: return pick("Yes") if found else pick("No")
+    # "Rate your communication skills on a scale of 10": a fair, confident 8 out of 10 (4 out of 5)
+    scale = re.search(r'\b(rate|rating)\b.{0,80}\b(out of|scale of|scale|on a scale)\s*(\d+)|\b(1|0)\s*(-|to)\s*(10|5)\b.{0,40}\brate', label)
+    if scale and re.search(r'\b(rate|rating)\b', label):
+        top = int(next((g for g in (scale.group(3), scale.group(6)) if g), "10"))
+        value = str(max(1, round(top * 0.8)))
+        return pick(value) if options else value
+    if re.search(r'\b(comfortable|ok|okay|fine|happy|willing)\b.{0,15}\b(with|for)\b.{0,40}\b(location|city|office|place|shift|timings?|hours)\b', label):
+        return pick("Yes", "I am", "Sure")
+    # "Are you legally authorized to work in the country?": yes, unless you need a visa (require_visa)
+    if re.search(r'\b(legally )?(authori[sz]ed|eligible|permitted|allowed) to work\b|\bwork (permit|authori[sz]ation)\b|\bright to work\b', label):
+        return pick("No") if str(require_visa).strip().lower() == "yes" else pick("Yes")
+    # Education, from your degree (questions.py) or resume: "Have you completed: Bachelor's Degree?", "Type of degree: UG / PG"
+    level = _degree_level()
+    if level and re.search(r'\b(completed|earned|obtained|hold|have|finished|pursued)\b.{0,60}\b(bachelor|graduat|graduation|degree|b\.?\s?tech|b\.?e\b|12th|10th|diploma|master|post ?graduat)', label):
+        if re.search(r'\b(phd|doctorate)\b', label): return pick("No")
+        if re.search(r'\bmaster|post ?graduat|\bm\.?\s?tech\b|\bmba\b|\bm\.?sc\b', label): return pick("Yes" if level == "PG" else "No")
+        return pick("Yes")
+    if level and options and re.search(r'\btype of (degree|qualification|education)\b|\b(degree|qualification) (did|have) you\b|\bhighest (degree|qualification|education)\b|\b(ug|pg)\b', label):
+        return pick("PG", "Post Graduate", "Postgraduate", "Post-Graduate", "Masters", "Master") if level == "PG" else pick("UG", "Under Graduate", "Undergraduate", "Graduate", "Bachelors", "Bachelor")
+    # "Citizenship status": Citizen (India), never "Non Citizen (India)"
+    if re.search(r'\bcitizenship status\b|\bare you a citizen\b', label) and options and country:
+        own = [o for o in options if re.match(r'\s*(citizen|yes|' + re.escape(country.strip().lower()) + r')', o.lower()) and not re.search(r'\bnon\b|\bnot\b', o.lower())]
+        if own: return own[0]
     if re.search(r'\b(nationality|citizenship)\b', label) and country:
         demonym = _DEMONYMS.get(country.strip().lower(), "")
         if not options: return demonym or country

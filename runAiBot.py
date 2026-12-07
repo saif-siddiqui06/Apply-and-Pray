@@ -1196,8 +1196,12 @@ def run_easy_apply(job_id: str, title: str, company: str, work_location: str, de
         # Stuck: an error shows, or Next didn't move the form forward (LinkedIn's error markers change, the page staying the same doesn't)
         if modal_has_errors(after_modal) or (before and form_page_signature(after_modal) == before):
             stuck += 1
+            skipped = answer_resolver.skipped_this_job()
+            # Questions nobody could answer (saved answers, profile, AI, you): trying the same page again can't pass it, stop now (saves ~1 min a job)
+            if skipped and stuck >= 1:
+                save_form_html(find_easy_apply_modal(3), job_id)
+                raise EasyApplyStopped(f"Couldn't get past page {page}: no answer for {skipped}")
             if stuck >= max_fill_attempts:
-                skipped = answer_resolver.skipped_this_job()
                 save_form_html(find_easy_apply_modal(3), job_id)
                 raise EasyApplyStopped(f"Couldn't get past page {page} after {max_fill_attempts} tries" + (f", you skipped: {skipped}" if skipped else ""))
         else:
@@ -1218,10 +1222,12 @@ def discard_job() -> None:
             # Close button first (Escape does nothing while a dropdown inside the form has focus), then Escape as a fallback
             if not try_xp(driver, "//div[@role='dialog']//button[@aria-label='Dismiss' or contains(@class,'artdeco-modal__dismiss')] | //dialog[@open]//button[@aria-label='Dismiss']"):
                 actions.send_keys(Keys.ESCAPE).perform()
-            sleep(1)
+            sleep(0.6)
             if not try_xp(driver, "//button[@data-control-name='discard_application_confirm_btn'] | //button[.//span[normalize-space(.)='Discard']]"):
-                wait_span_click(driver, 'Discard', 2)
-            sleep(1)
+                still_open = driver.find_elements(By.XPATH, "//div[contains(@class,'jobs-easy-apply-modal')] | //div[@role='dialog' and .//form] | //dialog[@open]")
+                if not still_open: return
+                wait_span_click(driver, 'Discard', 1)
+            sleep(0.6)
         except Exception as e:
             if session_lost(e): raise
             if tab_crashed(e): return   # Nothing to close in a dead tab: the search recovers it
@@ -1468,9 +1474,9 @@ return [...document.querySelectorAll('li[data-occludable-job-id], [role=button][
 '''
 
 
-def page_job_ids(settle: float = 1.5) -> list[str]:
+def page_job_ids(settle: float = 0.7) -> list[str]:
     '''The job ids on the results page, once the list stopped changing.'''
-    ids, end = [], time.time() + 8
+    ids, end = [], time.time() + 6
     while time.time() < end:
         sleep(settle)
         try: now = list(dict.fromkeys(driver.execute_script(_JOB_IDS_JS) or []))
@@ -1521,9 +1527,9 @@ def read_card_snapshots(job_ids: list[str]) -> dict[str, CardSnapshot]:
             text = card.text or ""
             if not text.strip():   # LinkedIn draws only the cards near the screen: scroll to it
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card)
-                end = time.time() + 2
+                end = time.time() + 1.2
                 while time.time() < end and not text.strip():
-                    sleep(0.2)
+                    sleep(0.15)
                     text = card.text or ""
             if text.strip(): cards[job_id] = CardSnapshot(job_id, text)
         except Exception: pass
@@ -1622,11 +1628,13 @@ def open_job_page(job_id: str, quiet: bool = False) -> None:
     when the pane stays empty ("Unable to extract job description!"). The next job reopens the job list (`back_to_results`).
     '''
     if not quiet: print_lg("   the job's details didn't load in the list, opening the job's own page")
+    started = time.time()
     try:
         driver.get(f"https://www.linkedin.com/jobs/view/{job_id}/")
-        WebDriverWait(driver, 12, poll_frequency=0.5).until(lambda d: (d.execute_script(_DESCRIPTION_JS) or "").strip() or apply_button(job_id)[0] or job_closed())
-        buffer(1)
+        WebDriverWait(driver, 12, poll_frequency=0.3).until(lambda d: (d.execute_script(_DESCRIPTION_JS) or "").strip() or apply_button(job_id)[0] or job_closed())
+        sleep(0.3)   # The Apply button is drawn with the description
     except Exception: pass
+    stopwatch["opening job pages"] += time.time() - started
 
 
 def job_closed() -> bool:
@@ -1734,7 +1742,9 @@ def start_easy_apply(button: WebElement) -> bool:
                         except Exception: pass
         if safety_reminder_shown():   # LinkedIn warns about this employer and offers no way to continue: skip the job (it protects you too)
             easy_apply_skip_reason = "LinkedIn shows a job search safety reminder for this employer"
-            discard_job()
+            if not try_xp(driver, "//dialog[@open]//button[@aria-label='Dismiss' or normalize-space()='Dismiss'] | //div[@role='dialog']//button[@aria-label='Dismiss']"):
+                try: actions.send_keys(Keys.ESCAPE).perform()
+                except Exception: pass
             return False
         blocked = easy_apply_blocked_by_linkedin()
         if blocked:
@@ -2051,6 +2061,7 @@ def go_through_search(search: str, state: RunState) -> None:
             wait_for(delay_between_result_pages)
             print_lg(f"\n>-> Page {page + 1}\n")
             driver.get(page_url)
+        page_started = time.time()
         try:
             wait.until(EC.presence_of_all_elements_located((By.XPATH, JOB_CARDS)))
         except TimeoutException:
@@ -2062,6 +2073,7 @@ def go_through_search(search: str, state: RunState) -> None:
             return
         previous_ids = listing_ids
         snapshots = read_card_snapshots(listing_ids)
+        stopwatch["reading result pages"] += time.time() - page_started
         new_on_page = 0
         for listing_id in listing_ids:
             # Control window: wait while paused, stop / quit if asked. A "Skip" clicked between jobs is ignored.
@@ -2246,6 +2258,11 @@ def main() -> None:
         validate_config()
         global run_started
         run_started = time.time()
+        try:   # Forms saved for fixing: keep the newest 300 (it had grown to 0.5 GB)
+            folder = os.path.join(logs_folder_path, "easy_apply_forms")
+            saved = sorted((entry for entry in os.scandir(folder) if entry.is_file()), key=lambda entry: entry.stat().st_mtime, reverse=True)
+            for entry in saved[300:]: os.remove(entry.path)
+        except Exception: pass
         choose_apply_mode()
         choose_speed()
         if show_control_panel and not run_in_background and not os.environ.get("APPLY_AND_PRAY_DASHBOARD"): control.start_panel()   # Started from the dashboard: its Run page is the control panel
@@ -2315,6 +2332,8 @@ def main() -> None:
 
         # Everything the AI may use about you: config details + resume text
         ai_profile_text = user_profile_text(default_resume_path)
+        from modules.external.profile import set_resume_text
+        set_resume_text(ai_profile_text)   # "Have you worked with X?" is answered from your resume when the AI can't
         if use_AI: print_lg(f"AI will answer using your details and resume ({len(ai_profile_text)} characters).")
 
         # Start applying to jobs

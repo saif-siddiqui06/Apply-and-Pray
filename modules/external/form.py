@@ -53,7 +53,11 @@ function labelFor(el) {
 // Text of one option in a radio / checkbox group
 function optionText(el) {
   if (el.labels && el.labels.length) { const t = textOf(el.labels[0]); if (t) return t; }
-  const al = el.getAttribute('aria-label'); if (al) return clean(al);
+  // LinkedIn 2026 puts the QUESTION in every option's aria-label (<input type=radio aria-label="Are you ...?"> + <p>Yes</p> beside it):
+  // an aria-label the other options of the group share is the question, not this option's text
+  const al = el.getAttribute('aria-label');
+  const shared = al && el.name && [...document.getElementsByName(el.name)].some(o => o !== el && o.getAttribute('aria-label') === al);
+  if (al && !shared) return clean(al);
   const wrap = el.closest('label'); if (wrap) { const t = textOf(wrap); if (t) return t; }
   const next = el.nextElementSibling; if (next) { const t = textOf(next); if (t) return t; }
   // LinkedIn 2026: <div role=radio aria-label="question"><input><label></label></div><p>Yes</p> - the option is the text of its own box
