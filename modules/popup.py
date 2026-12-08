@@ -202,3 +202,20 @@ def ask_user(
     root.mainloop()
     if result.get("timed_out"): raise TimeoutError("No answer in the popup")
     return result["value"]
+
+
+def timed_confirm(text: str, title: str, buttons: list[str], minutes: float = 2) -> str | None:
+    '''
+    A Yes / No style popup that closes by itself after `minutes` (returns None then), so a run never waits for ever
+    on a popup nobody is there to click. `minutes` 0 or less waits for ever.
+    '''
+    import pymsgbox
+    timeout = int(minutes * 60 * 1000) if minutes and minutes > 0 else None
+    try: choice = pymsgbox.confirm(text, title, list(buttons), timeout=timeout, _tkinter=True)
+    except Exception: return None
+    return None if choice in (None, pymsgbox.TIMEOUT_RETURN_VALUE) else choice
+
+
+def timed_alert(text: str, title: str, button: str = "OK", minutes: float = 1) -> bool:
+    '''A message that closes by itself after `minutes`. True if you clicked its button.'''
+    return timed_confirm(text, title, [button], minutes) == button

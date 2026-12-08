@@ -18,7 +18,6 @@ from urllib.parse import urlparse
 from dataclasses import dataclass, field as dataclass_field
 from typing import Callable
 
-import pyautogui
 from selenium.common.exceptions import NoAlertPresentException, UnexpectedAlertPresentException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -35,6 +34,7 @@ from modules.external.form import read_fields, fill_field, read_combobox_options
 from modules.external.profile import profile_answer, profile_alternatives, fallback_answer, international_phone, CONSENT_WORDS, MARKETING_WORDS
 from modules.external.accounts import AccountBook, auth_page_kind, site_key
 from modules.bot_control import SkipJob
+from modules.popup import timed_confirm
 
 
 TEXT_KINDS = ("text", "email", "tel", "url", "number", "textarea", "date")
@@ -128,6 +128,15 @@ class NormalApplier:
         return text
 
 
+    def _take_info_alert(self) -> None:
+        """Closes an alert that only informs ("Your file has been successfully attached."), so the next command doesn't fail on it."""
+        try:
+            alert = self.driver.switch_to.alert
+            print_lg(f'The website showed an alert: "{alert.text}"')
+            alert.accept()
+        except Exception: pass
+
+
     def _tick_consent_boxes(self, alert: str) -> bool:
         '''After an alert like "Please acknowledge the terms": ticks the empty terms / consent checkboxes. True if it ticked one.'''
         if not re.search(r'terms|agree|acknowledg|consent|accept|declar|privacy|confirm|tick|check', (alert or "").lower()): return False
@@ -189,12 +198,30 @@ class NormalApplier:
         sleep(2)   # Let JavaScript forms render
 
 
+    def _popup_minutes(self, at_least: float = 0) -> float:
+        '''How long a popup waits: `popup_timeout_minutes` (0 = for ever), at least `at_least` minutes.'''
+        minutes = getattr(self.resolver, "popup_timeout_minutes", 1) or 0
+        return 0 if minutes <= 0 else max(minutes, at_least)
+
+
+    def _ask(self, text: str, title: str, buttons: list[str], at_least: float = 0) -> str | None:
+        '''A popup that closes by itself (None) after `popup_timeout_minutes`, and isn't shown while you seem to be away.'''
+        if not self.popups_enabled: return None
+        if self.resolver.away():
+            print_lg(f'Not asking "{title}": an earlier popup went unanswered, you seem to be away')
+            return None
+        choice = timed_confirm(text, title, buttons, self._popup_minutes(at_least))
+        if choice is None:
+            print_lg(f'No answer to "{title}", moving on')
+            self.resolver.mark_away()
+        return choice
+
+
     def _human_help(self, message: str) -> bool:
-        '''Asks you to do something in the browser. Returns False if popups are disabled.'''
+        '''Asks you to do something in the browser (Eg: a CAPTCHA). False if popups are disabled or nobody answered.'''
         if not self.popups_enabled: return False
         print_lg(message)
-        pyautogui.alert(message + '\n\nClick "Continue" when done.', "Help Needed", "Continue")
-        return True
+        return self._ask(message + '\n\nClick "Continue" when done.', "Help Needed", ["Continue", "Skip this job"], at_least=3) == "Continue"
 
 
     def _visible(self, xpaths: list[str]) -> WebElement | None:
@@ -273,10 +300,13 @@ class NormalApplier:
         '''
         if any(field["kind"] == "file" for field in fields): return None
         if self._is_contact_form(fields): return "a contact form"
+        if any(re.search(r"\b(friend|colleague|recipient)", (field["label"] or field["name"] or "").lower()) for field in fields): return "a share-this-job form"
+        if any(re.search(r"job alert|talent (community|network|pool)|create (a )?(job )?alert", (field["label"] or "").lower()) for field in fields): return "a talent community / job alert form"
         labels = [(field["label"] or field["name"] or "").lower() for field in self._fillable(fields)]
         if labels and all(re.search(SEARCH_FIELD_WORDS, label) for label in labels): return "a job search box"
         try: buttons = self.driver.execute_script(self._FORM_BUTTONS_JS) or []
         except Exception: buttons = []
+        if any(re.search(r"send to (a )?(friend|colleague)|share (this )?job|email (this )?job|refer a friend", text) for text in buttons): return "a share-this-job form"
         if any(re.search(SIDE_FORM_BUTTONS, text) for text in buttons) and not any(re.search(r'submit|apply|send', text) for text in buttons):
             return "a talent community / job alert form"
         return None
@@ -410,6 +440,12 @@ class NormalApplier:
                         hops += 1
                         continue
                     return site, [], f"Only {side_form} on this page, no application form."
+                if site == "other" and hops < MAX_LINK_HOPS and self._submit_button(site) is None and self._visible(NEXT_BUTTONS) is None \
+                        and self._best_apply_button(site) is not None:
+                    print_lg("No Submit button for these fields, looking for the Apply button instead")
+                    if self._follow_apply_link(site):
+                        hops += 1
+                        continue
                 return site, fields, None
             late_site, _ = detect_site(self.driver)   # Embedded forms (Eg: Greenhouse on a company page) can load late
             if late_site and late_site != site and hops < MAX_LINK_HOPS:
@@ -549,8 +585,8 @@ class NormalApplier:
             self._press_primary(["verify", "submit", "continue", "confirm", "next"], target)
             return True
         if not self.popups_enabled: return False
-        choice = pyautogui.confirm(f"{host} sent a verification link to {self.portal_email}.\n\nOpen your email, click the link, then click \"Done\".",
-                                   "Verify your email", ["Done", "Skip this job"])
+        choice = self._ask(f"{host} sent a verification link to {self.portal_email}.\n\nOpen your email, click the link, then click \"Done\".",
+                           "Verify your email", ["Done", "Skip this job"], at_least=3)
         if choice != "Done": return False
         self.driver.get(self.driver.current_url)
         self._wait_until_loaded()
@@ -569,6 +605,16 @@ class NormalApplier:
                 result.questions.add((field["label"] or "Resume", path, "file", "profile"))
                 self._wait_until_stable()   # Some websites read the resume and fill the form a few seconds later
                 return True
+        # One unnamed file box ("Upload", "Attach", "Drop file here"): that's the resume ("Resume upload is mandatory" otherwise)
+        self._take_info_alert()
+        unnamed = [field for field in fields if field["kind"] == "file" and not re.search(
+            r'cover|photo|picture|image|avatar|certificat|transcript|proof|aadha?r|pan card|passport|signature|portfolio|other|additional|marksheet|degree',
+            f'{field["label"]} {field.get("name", "")} {field.get("id", "")}'.lower())]
+        if self.resume_path and len(unnamed) == 1 and not unnamed[0]["value"] and fill_field(self.driver, unnamed[0], self.resume_path):
+            print_lg(f'Uploaded resume to the only file box "{unnamed[0]["label"] or "file field"}"')
+            result.questions.add((unnamed[0]["label"] or "Resume", self.resume_path, "file", "profile"))
+            self._wait_until_stable()
+            return True
         return False
 
 
@@ -578,7 +624,10 @@ class NormalApplier:
         last, same_since = None, time()
         while time() - start < timeout:
             self._checkpoint()
-            snapshot = tuple((field["label"], field["value"]) for field in read_fields(self.driver))
+            try: snapshot = tuple((field["label"], field["value"]) for field in read_fields(self.driver))
+            except UnexpectedAlertPresentException as e:   # Selenium closed it already
+                print_lg(f'The website showed an alert: "{e.alert_text}"')
+                continue
             busy = re.search(r'\b(parsing|uploading|analy[sz]ing|processing) (your )?(resume|cv|file)', self._page_text()[:4000])
             if snapshot != last or busy: last, same_since = snapshot, time()
             elif time() - start >= minimum and time() - same_since >= quiet: return
@@ -604,6 +653,7 @@ class NormalApplier:
         label = field["label"] or field.get("placeholder") or ""
         if not label and kind == "tel": label = "Phone"   # Phone boxes with only a country-code flag next to them
         if not label or kind in ("file", "password"): return   # Passwords are only typed by the sign-up / sign-in step
+        if self._NOT_A_QUESTION.search(label): return
         profile = profile_answer(field, self.resume_path, context.get("job_location", ""), context["job"].get("job_title", ""))
         if context.get("account") and profile is not None and (kind == "email" or re.search(r'\be-?mail\b', label.lower())):
             profile = self.portal_email   # Accounts use the portal email, so sign in works next time
@@ -874,7 +924,7 @@ class NormalApplier:
                 return result
 
             # Couldn't confirm by ourselves, the user can see the tab
-            if self.popups_enabled and pyautogui.confirm(f"Couldn't confirm the application for {title} @ {company} went through.\n\nLook at the browser tab. Was it submitted?", "Did it submit?", ["Yes", "No"]) == "Yes":
+            if self._ask(f"Couldn't confirm the application for {title} @ {company} went through.\n\nLook at the browser tab. Was it submitted?", "Did it submit?", ["Yes", "No"]) == "Yes":
                 result.status = "submitted"
                 keep_tab = False
                 return result
@@ -897,7 +947,7 @@ class NormalApplier:
             except Exception: pass
             return result
         finally:
-            if result.status in ("failed", "submitted") and not re.search(r'session|no such window|internet|disconnected', result.message, re.I):
+            if result.status in ("failed", "submitted") and not re.search(r'session|no such window|internet|disconnected|read timed out|fill required fields|required fields left empty', result.message, re.I):
                 self._note_form_result([link, result.url], failed=result.status == "failed")
             try: current = driver.current_window_handle
             except Exception: current = None

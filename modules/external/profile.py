@@ -102,6 +102,8 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
         if re.search(r'\bmiddle[\s_-]*name\b', text): return MIDDLE or None
         if auto == "name" or label in ("name", "full name", "your name", "legal name", "full legal name", "first and last name", "name (first and last)") or name.strip() in ("name", "full_name", "fullname", "name name"): return FULL_NAME
         if "preferred name" in label: return FIRST
+        if re.fullmatch(r'(name )?(prefix|salutation|honorific|title \(mr.{0,20}\))( \(optional\))?', label):
+            return {"male": "Mr", "female": "Ms"}.get((gender or "").strip().lower())
 
     # Contact
     if auto == "email" or kind == "email" or re.search(r'\be-?mail\b', label): return EMAIL or None
@@ -109,7 +111,7 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
     if auto.startswith("tel") or kind == "tel" or re.search(r'\b(phone|mobile|contact number|cell)\b', label): return phone_number
 
     # Links
-    if "linkedin" in text: return with_https(linkedIn) if linkedIn else None
+    if re.search(r'linked ?in', text): return with_https(linkedIn) if linkedIn else None
     if "github" in text or "twitter" in text or "x.com" in text: return None
     if re.search(r'\b(website|portfolio|personal site|blog)\b', label): return with_https(website) if website else None
 
@@ -119,15 +121,18 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
         if re.search(r'\b(zip|postal|pin ?code|pincode)\b', label): return zipcode or None
         if re.search(r'\bcity\b', label): return current_city or job_location or None
         if re.search(r'\b(state|province|region)\b', label) and "statement" not in label: return state or None
-        if re.search(r'\bcountry\b', label): return country or None
+        if re.search(r'\bcountry\b|\bcntry\b', label): return country or None
         if re.search(r'\b(location|where are you based|where do you live|currently located|current location)\b', label):
             if "relocat" in label or "willing" in label: return None
             return ", ".join(part for part in (current_city, country) if part) or job_location or None
 
     # Work
     # "Job Position" / "Which role are you applying for?": the LinkedIn job title, used only if it matches one of the choices
-    if job_title and re.search(r'\b(job position|job role|job title|position (you are )?applying|role (you are )?applying|applying for|applied for|desired (role|position)|interested position|select (the )?(position|role|domain|internship))\b|^(position|role|domain|internship|profile)$', label):
+    if job_title and re.search(r'\b(job position|job role|job title|position (you are )?applying|role (you are )?applying|applying for|applied for|desired (role|position)|target(ing|ed)? (role|position|job)|interested position|select (the )?(position|role|domain|internship))\b|^(position|role|domain|internship|profile)$', label):
         return job_title
+    if not yes_no_question and re.search(r'\boccupation\b|^(current )?(designation|job title|title)( / (occupation|designation))?$', label) \
+            and not re.search(r'appl(y|ied|ying)', label):
+        if str(years_of_experience).strip() in ("0", ""): return "Fresher"
     if not yes_no_question:
         if (re.search(r'\b(current|present|most recent) (company|employer|organi[sz]ation)\b', label) and not re.search(r'\bnotice\b|\bctc\b|\bsalary\b', label)) \
                 or name.strip() in ("org", "org org", "company"): return recent_employer or None
@@ -159,6 +164,12 @@ def profile_answer(field: dict, resume_path: str | None = None, job_location: st
     if re.search(r'\b(c?gpa|grade point|cumulative grade)\b', text) and not re.search(r'10th|12th|class', text): return edu("cgpa")
     if re.search(r'(graduat\w*|passing|pass.?out|completion).{0,25}year|year\b.{0,20}(graduat|pass)|year of (graduation|passing|completion)|\bbatch\b', text): return edu("graduation_year")
     if not yes_no_question and re.search(r'highest (degree|qualification|education)|^(degree|qualification|education)$|educational qualification', label): return edu("highest_degree")
+    if not yes_no_question and re.search(r'qualification.{0,10}(and|&|/).{0,10}(college|university|institut)', label):
+        return ", ".join(part for part in (_degree_text(), _college()) if part) or None
+    if not yes_no_question and re.search(r'\b(college|university|schools?|institut\w*)\b', label) and not re.search(r'year|percent|%|gpa|grade|marks|city|location|board|stream|degree|course', label):
+        return _college()
+    if not yes_no_question and re.search(r'\b(field|area|subject) of stud(y|ies)\b|\b(major|speciali[sz]ation|discipline|branch)\b', label):
+        return _field_of_study()
 
     # Voluntary self-identification
     if re.search(r'\bgender\b|\bsex\b', label) and "orientation" not in label: return gender or None
@@ -227,6 +238,36 @@ def _in_resume(skill: str) -> bool | None:
     return all(f" {w} " in text for w in words if len(w) > 2) or False   # "Microsoft Azure" when the resume says "Azure ... Microsoft"
 
 
+def _education_line() -> str:
+    """Your first (newest) education line of the resume, Eg: "<University>, <City> | M.Tech in Data Science 2024 - 2026"."""
+    for line in RESUME_TEXT.splitlines():
+        if re.search(r'universit|college|institute|\biit\b|\bnit\b|\bschool of\b', line, re.I) and 10 < len(line.strip()) < 200: return line.strip()
+    return ""
+
+
+def _college() -> str | None:
+    """Your college / university, from the resume."""
+    place = re.split(r'\||\s[•–—]\s', _education_line())[0].split(",")[0].strip()
+    return place or None
+
+
+_MONTH = r'(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?'
+
+
+def _degree_text() -> str | None:
+    """Your newest degree, Eg: "M.Tech in Data Science" (from the resume, else `highest_degree`)."""
+    parts = _education_line().split("|", 1)
+    degree = parts[1] if len(parts) > 1 else ""
+    degree = re.sub(r'\b' + _MONTH + r'\s*\d{4}.*$|\b(19|20)\d{2}\b.*$', '', degree, flags=re.I).strip(" ,-–—\ufffd")
+    return degree or (str(getattr(_questions, "highest_degree", "") or "").strip() or None)
+
+
+def _field_of_study() -> str | None:
+    """Eg: "Data Science" from "M.Tech in Data Science"."""
+    match = re.search(r'\bin\s+([A-Za-z][A-Za-z &/]+)', _degree_text() or "")
+    return match.group(1).strip() if match else None
+
+
 def _degree_level() -> str | None:
     """"PG" (a master's done), "UG" (a bachelor's), or None if neither your settings nor your resume say."""
     text = f'{getattr(_questions, "highest_degree", "") or ""} {RESUME_TEXT}'.lower()
@@ -255,18 +296,34 @@ def fallback_answer(field: dict, options: list[str] | None = None, job_location:
         return None
 
     if _AGREE.search(label) and not MARKETING_WORDS.search(label):
-        return pick("Yes", "I agree", "Agree", "Acknowledge", "I acknowledge", "Confirm", "I confirm", "Accept", "I accept", "I understand", "I have read")
+        return pick("Yes", "I agree", "Agree", "Acknowledge", "I acknowledge", "Confirm", "I confirm", "Accept", "I accept", "I understand", "I have read", "Okay", "Ok", "Sure", "Will do", "Done")
     if _WILLING.search(label) or (options and _WILLING_CHOICE.search(label)):
         return pick("Yes", "I am", "I'm", "Sure", "Definitely")
+    # "Have you worked with Databricks?": Yes if your resume mentions it, else No (honest, and the form can go on). Before the
+    # "worked for this company" rules: "Have you worked with Python?" is a skill
+    if options or kind in ("radio", "select", "single_select"):
+        skill = _SKILL_QUESTION.match(label.strip())
+        if skill:
+            found = _in_resume(skill.group(skill.lastindex))
+            if found is not None: return pick("Yes") if found else pick("No")
     # Freshers: no previous employer; nobody applying here worked for this company / a government before (asked as Yes / No)
-    if re.search(r'(most recent|current|present|previous|last) (company|employer|organi[sz]ation|job)|recently worked|where (do|did) you (currently )?work', label) \
+    if re.search(r'(most recent|current|present|previous|last) (company|employer|organi[sz]ation|job)|recently worked|where (do|did) you (currently )?work'
+                 r'|^(company|company name|employer|organi[sz]ation)( \(optional\))?$', label) \
             and not re.search(r'\bnotice\b|\bctc\b|\bsalary\b', label):
         if str(years_of_experience).strip() in ("0", "") and not (recent_employer or "").strip():
             return pick("Fresher", "None", "Not applicable", "N/A") if options else "Fresher (no previous employer)"
         return pick(recent_employer) if (options and recent_employer) else (recent_employer or None)
     if re.search(r'have you (ever )?(previously )?(worked|been employed|been an employee|interned) (at|for|with|by)|(directly )?employed by .{0,40}government|former employee', label):
         return pick("No", "I have not", "Never")
-    if re.search(r'\b(at least|over|above|older than) (the age of )?18\b|\b18 years (of age )?(or|and) (older|above)|\blegal (working )?age\b', label):
+    # "Have you previously worked or are currently employed in any capacity (contractor, intern...) with Siemens?", "Do you currently work with
+    # our Principal Accountant PWC?": No, unless it names your recent employer
+    if re.search(r'^(have|are|do|did) you\b.{0,80}\b(employed|worked|work|employee)\b.{0,160}\b(with|for|at|by)\b', label) \
+            and re.search(r'\b(capacity|employed|employee|conflict of interest|currently work (with|for|at) our|our (principal|auditor|accountant|client|partner))', label) \
+            and not re.search(r'\b(experience|technolog|tools?|software|language)\b', label):
+        employer = (recent_employer or "").strip().lower()
+        if employer and employer not in ("fresher", "none", "n/a") and employer in label: return pick("Yes")
+        return pick("No", "I have not", "Never")
+    if re.search(r'\b(at least|over|above|older than) (the age of )?18\b|\b18 years (of age )?(or|and) (older|above)|\blegal (working )?age\b|\bminimum (legal |working |employment )*age\b|\bworking age\b', label):
         return pick("Yes", "I am")
     # "Have you ever been issued a Cisco Employee ID or Email Address?", "Do you have an employee ID with us?": not an employee here
     if re.search(r'\b(issued|given|have|had|hold|held)\b.{0,40}\b(employee|staff|worker) (id|number|email|badge)', label) and pick("No"):
@@ -276,12 +333,21 @@ def fallback_answer(field: dict, options: list[str] | None = None, job_location:
     # "Experience in Machine Learning?": your years of experience (0 for a fresher), only as a typed number
     if not options and re.match(r'^(how much |years of |total )?experience (in|with|on) ', label):
         return str(years_of_experience) if str(years_of_experience).strip() else None
-    # "Have you worked with Databricks?": Yes if your resume mentions it, else No (honest, and the form can go on)
-    if options or kind in ("radio", "select", "single_select"):
-        skill = _SKILL_QUESTION.match(label.strip())
-        if skill:
-            found = _in_resume(skill.group(skill.lastindex))
-            if found is not None: return pick("Yes") if found else pick("No")
+    # "What is your proficiency level in SQL?": Intermediate when your resume has it, else Beginner
+    level_of = re.search(r'proficiency( level)? (in|with|of|for) (.+?)\??$|how (proficient|good|strong|skilled) are you (in|with|at) (.+?)\??$|(.+?) proficiency( level)?\??$', label)
+    if level_of:
+        skill = next(group for group in (level_of.group(3), level_of.group(6), level_of.group(7)) if group)
+        found = None if re.search(r"\b(english|hindi|language|communication|written|spoken|verbal)\b", skill) else _in_resume(skill)
+        if found is not None:
+            if found: return pick("Intermediate", "Proficient", "Good", "Advanced", "Moderate", "Working knowledge", "3") if options else "Intermediate"
+            return pick("Beginner", "Basic", "Novice", "Elementary", "Limited", "1") if options else "Beginner"
+    # "Current offer in hand?", "Do you have any other offers?": No
+    if re.search(r'\boffers? in hand\b|\b(any|other|holding|hold) (an |any |other )*offers?\b', label):
+        return pick("No", "None", "Not applicable", "N/A") if options else "No"
+    # "What is your best work?": points to the projects in your resume / LinkedIn (the AI writes a better one when it's on)
+    if not options and re.search(r'\bbest work\b|\bproud(est)? of\b|\bshowcase\b|\b(link|links) to (your )?(work|projects|portfolio)\b', label):
+        links = ", ".join(link for link in (with_https(website) if website else "", with_https(linkedIn) if linkedIn else "") if link)
+        return "My best work is in the projects section of my resume" + (f", and on {links}" if links else "") + "."
     # "Rate your communication skills on a scale of 10": a fair, confident 8 out of 10 (4 out of 5)
     scale = re.search(r'\b(rate|rating)\b.{0,80}\b(out of|scale of|scale|on a scale)\s*(\d+)|\b(1|0)\s*(-|to)\s*(10|5)\b.{0,40}\brate', label)
     if scale and re.search(r'\b(rate|rating)\b', label):

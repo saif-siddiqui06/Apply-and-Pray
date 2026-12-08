@@ -50,6 +50,14 @@ class AnswerResolver:
         return self._away or (self._away_since and time.time() - self._away_since < self.AWAY_MINUTES * 60)
 
 
+    def mark_away(self) -> None:
+        '''A popup (any kind) went unanswered: for `AWAY_MINUTES` no popup waits.'''
+        if not self.away():
+            print_lg(f"No answer: you seem to be away. For the next {self.AWAY_MINUTES} min the bot won't wait for answers"
+                     " (questions it can't answer are skipped, those jobs are saved to apply by hand).")
+        self._away, self._away_since = True, time.time()
+
+
     def start_job(self) -> None:
         '''Call before each application. Within one application every question is asked at most once, even if the form is re-read.'''
         self._job_answers = {}
@@ -118,11 +126,7 @@ class AnswerResolver:
         try: result = ask_user(question, question_type, options, company, job_title, suggestion, note, allow_save,
                                timeout_seconds=self.popup_timeout_minutes * 60, ai_writer=writer)
         except TimeoutError: result, timed_out = None, True
-        if timed_out:
-            if not self.away():
-                print_lg(f"No answer: you seem to be away. For the next {self.AWAY_MINUTES} min the bot won't wait for answers"
-                         " (questions it can't answer are skipped, those jobs are saved to apply by hand).")
-            self._away, self._away_since = True, time.time()
+        if timed_out: self.mark_away()
         elif result is not None:
             self._away_since = 0.0   # You're here
         if self.on_popup_closed:

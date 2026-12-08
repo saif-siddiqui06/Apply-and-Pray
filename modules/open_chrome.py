@@ -96,6 +96,25 @@ def is_network_error(error: Exception) -> bool:
     text = f"{type(error).__name__} {error}".lower()
     return any(word in text for word in ("getaddrinfo", "urlopen error", "urlerror", "name resolution", "connection refused", "connection reset", "network is unreachable"))
 
+PAGE_LOAD_SECONDS = 40
+
+def limit_page_loads(driver) -> None:
+    '''
+    A page that never finishes loading (slow website, weak internet) used to block the browser for 2 minutes and every command
+    after it. Now loading stops after `PAGE_LOAD_SECONDS` and the bot carries on with what has loaded.
+    '''
+    from selenium.common.exceptions import TimeoutException
+    try: driver.set_page_load_timeout(PAGE_LOAD_SECONDS)
+    except Exception: return
+    original_get = driver.get
+    def get(url: str):
+        try: return original_get(url)
+        except TimeoutException:
+            print_lg(f"   the page took over {PAGE_LOAD_SECONDS}s to load, carrying on with what has loaded")
+            try: driver.execute_script("window.stop()")
+            except Exception: pass
+    driver.get = get
+
 def createChromeSession(isRetry: bool = False):
     make_directories([file_name,failed_file_name,logs_folder_path+"/screenshots",default_resume_path,generated_resume_path+"/temp"])
     # Set up WebDriver with Chrome Profile
@@ -117,6 +136,7 @@ def createChromeSession(isRetry: bool = False):
     if stealth_mode: driver = create_undetected_chrome(make_options)
     else: driver = webdriver.Chrome(options=(options := make_options()))
     driver.maximize_window()
+    limit_page_loads(driver)
     wait = WebDriverWait(driver, 5)
     actions = ActionChains(driver)
     return options, driver, actions, wait

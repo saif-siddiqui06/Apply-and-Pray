@@ -57,6 +57,7 @@ from modules.bot_control import BotControl, SkipJob, QuitBot
 from modules.pending_links import PendingLinks
 from modules.smart_search import plan_searches, covering_positions, linkedin_search_url, with_page, skip_word_in, JOBS_PER_PAGE
 from modules.external.form import focus_browser
+from modules.popup import timed_alert
 from collections import Counter
 try:
     from config.portal_login import portal_email, portal_password
@@ -897,7 +898,7 @@ def failed_job(job_id: str, job_link: str, resume: str, date_listed, error: str,
             file.close()
     except Exception as e:
         print_lg("Failed to update failed jobs list!", e)
-        pyautogui.alert("Failed to update the excel of failed jobs!\nProbably because of 1 of the following reasons:\n1. The file is currently open or in use by another program\n2. Permission denied to write to the file\n3. Failed to find the file", "Failed Logging")
+        timed_alert("Failed to update the excel of failed jobs!\nProbably because of 1 of the following reasons:\n1. The file is currently open or in use by another program\n2. Permission denied to write to the file\n3. Failed to find the file", "Failed Logging", "OK", 1)
     try: db.record_failure(job_id, job_link, error, exception, application_link, screenshot_name)   # The dashboard's database
     except Exception as e: print_lg("Couldn't save the failure in the database:", e)
 
@@ -939,7 +940,7 @@ def submitted_jobs(job_id: str, title: str, company: str, work_location: str, wo
         csv_file.close()
     except Exception as e:
         print_lg("Failed to update submitted jobs list!", e)
-        pyautogui.alert("Failed to update the excel of applied jobs!\nProbably because of 1 of the following reasons:\n1. The file is currently open or in use by another program\n2. Permission denied to write to the file\n3. Failed to find the file", "Failed Logging")
+        timed_alert("Failed to update the excel of applied jobs!\nProbably because of 1 of the following reasons:\n1. The file is currently open or in use by another program\n2. Permission denied to write to the file\n3. Failed to find the file", "Failed Logging", "OK", 1)
     try:   # The dashboard's database
         applied = isinstance(date_applied, datetime)
         db.record_application(job_id, title, company, "easy" if application_link == "Easy Applied" else ("normal" if applied else "link"),
@@ -1338,6 +1339,22 @@ def wait_for_internet(max_minutes: float = 15) -> bool:
         if control.stop_requested: return False
     print_lg(">-> Still no internet, ending the run.")
     return False
+
+
+def browser_not_answering(error) -> bool:
+    '''Selenium waited 2 minutes for the browser to answer one command (a page hung, or the internet dropped while loading).'''
+    return "read timed out" in str(error).lower()
+
+
+def recover_from_hang() -> bool:
+    '''After `browser_not_answering`: waits for the internet if it dropped, else continues in a fresh tab. False if the run should end.'''
+    import socket
+    try: socket.create_connection(("www.linkedin.com", 443), timeout=5).close()
+    except OSError:
+        if not wait_for_internet():
+            control.stop_requested = True
+            return False
+    return recover_crashed_tab("The browser tab stopped responding")
 
 
 def session_lost(error: Exception) -> bool:
@@ -1966,9 +1983,15 @@ def handle_job(listing_id: str, state: RunState, page_url: str, snapshot: CardSn
             failed_job(job_id, job_link, resume, date_listed, "No Apply button or link", "Couldn't open the Apply button or the company's link", "Unknown", screenshot_name)
             failed_count += 1
             return "failed"
+        if re.search(r'linkedin\.com/(jobs/view|comm/jobs/view)', application_link, re.I):
+            print_lg(f"   skipped: its Apply link is another LinkedIn job, not a company website ({application_link[:120]})")
+            failed_job(job_id, job_link, resume, date_listed, "Apply link is another LinkedIn job", application_link, application_link, screenshot_name)
+            skip_reasons["Apply link is another LinkedIn job"] += 1
+            return "skipped"
         if normal_applier:
             outcome = normal_applier.apply(application_link, job_id=job_id, title=title, company=company, description=description, job_location=work_location)
             stopwatch["applied (Normal Apply)" if outcome.status == "submitted" else "failed applications"] += spent()
+            if browser_not_answering(outcome.message): recover_from_hang()
             application_link = outcome.url
             tabs_count = len(driver.window_handles)
             if outcome.questions: questions_list = outcome.questions
@@ -2145,6 +2168,10 @@ def apply_to_jobs(search_terms: list[str]) -> None:
             print_lg("Browser error in this search, next search:", str(e).splitlines()[0][:200])
             discard_job()
         except Exception as e:
+            if browser_not_answering(e):
+                print_lg("The browser didn't answer for 2 minutes.")
+                if not recover_from_hang(): return
+                continue
             print_lg("Problem in this search, next search:", e)
             critical_error_log("In Applier", e)
 #>

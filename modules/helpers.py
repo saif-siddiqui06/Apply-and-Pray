@@ -134,12 +134,16 @@ def print_lg(*msgs: str | dict, end: str = "\n", pretty: bool = False, flush: bo
     '''
     try:
         for message in msgs:
-            pprint(message) if pretty else print(message, end=end, flush=flush)
+            try: pprint(message) if pretty else print(message, end=end, flush=flush)
+            except UnicodeEncodeError:   # A console that can't show a character (Eg: "\u2197"): show it as "?", the log file keeps it
+                encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+                print(str(message).encode(encoding, "replace").decode(encoding), end=end, flush=flush)
             with open(__logs_file_path, 'a+', encoding="utf-8") as file:
                 file.write(str(message) + end)
     except Exception as e:
         trail = f'Skipped saving this message: "{message}" to log.txt!' if from_critical else "We'll try one more time to log..."
-        alert(f"log.txt in {logs_folder_path} is open or is occupied by another program! Please close it! {trail}", "Failed Logging")
+        from modules.popup import timed_alert   # Closes by itself: a run never waits on it
+        timed_alert(f"log.txt in {logs_folder_path} is open or is occupied by another program! Please close it! {trail}", "Failed Logging", "OK", 0.5)
         if not from_critical:
             critical_error_log("Log.txt is open or is occupied by another program!", e)
 #>

@@ -460,6 +460,28 @@ def read_combobox_options(driver: WebDriver, field: dict, limit: int = 60) -> li
         return []
 
 
+def iso_date(answer: str) -> str | None:
+    """
+    "06/08/2002", "6-8-2002", "2002-08-06" -> "2002-08-06". Day first, like in India and most countries
+    (month first only when the day can't be a month, or your country is the US).
+    """
+    text = str(answer or "").strip()
+    match = re.fullmatch(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', text)
+    if match: year, month, day = match.groups()
+    else:
+        match = re.fullmatch(r'(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})', text)
+        if not match: return None
+        first, second, year = match.groups()
+        try: from config.personals import country
+        except Exception: country = ""
+        month_first = (country or "").strip().lower() in ("united states", "usa", "us", "united states of america")
+        if int(first) > 12: month_first = False
+        elif int(second) > 12: month_first = True
+        month, day = (first, second) if month_first else (second, first)
+    if not (1 <= int(month) <= 12 and 1 <= int(day) <= 31): return None
+    return f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+
+
 def fill_field(driver: WebDriver, field: dict, answer: str) -> bool:
     '''
     Puts `answer` into `field`. Returns `True` if it worked.
@@ -522,6 +544,10 @@ def fill_field(driver: WebDriver, field: dict, answer: str) -> bool:
             options[texts.index(choice)].click()
             return True
 
+        # Date pickers (<input type=date>) keep "YYYY-MM-DD" whatever is typed: "06/08/2002" never stuck
+        if kind == "date" and (iso := iso_date(answer)):
+            element.parent.execute_script(_SET_VALUE_JS, element, iso)
+            if (element.get_attribute("value") or "") == iso: return True
         # Text, email, tel, url, number, date, textarea
         if kind == "text" and re.search(r'\b(location|city)\b', field.get("label", ""), re.I):
             _type_location(driver, element, answer)

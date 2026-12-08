@@ -24,6 +24,7 @@ NOT_FOR_YOU_REASONS = [
     ("Skipped by you", "you skipped it"),
     ("Job is closed", "no longer accepting applications"),
     ("Employer flagged by LinkedIn", "LinkedIn shows a safety reminder for this employer"),
+    ("Apply link is another LinkedIn job", "its Apply link is another LinkedIn job"),
 ]
 MAX_ERROR_TRIES = 2
 # Reasons that say nothing about the job itself (LinkedIn paused Easy Apply, the page didn't load in time): always tried again, never counted as errors
